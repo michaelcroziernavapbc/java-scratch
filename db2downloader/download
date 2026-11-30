@@ -1,0 +1,5 @@
+#!/bin/bash
+# Runs the JVM build; needs `gradle installDist` first.
+set -euo pipefail
+LIB="$(cd "$(dirname "$0")" && pwd)/build/install/db2downloader/lib"
+exec java -cp "$LIB/*" gov.nj.dol.CLI download "$@"

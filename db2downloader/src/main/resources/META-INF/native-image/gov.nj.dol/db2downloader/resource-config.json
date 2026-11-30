@@ -1,0 +1,21 @@
+{
+  "resources": {
+    "includes": [
+      { "pattern": "\\QMETA-INF/services/java.sql.Driver\\E" },
+      { "pattern": "\\QT4XAIndbtPkg_SJProfile0.ser\\E" }
+    ]
+  },
+  "bundles": [
+    { "name": "com.ibm.db2.jcc.resources.Resources" },
+    { "name": "com.ibm.db2.jcc.resources.SqljResources" },
+    { "name": "com.ibm.db2.jcc.resources.T2uResources" },
+    { "name": "com.ibm.db2.jcc.resources.T2zResources" },
+    { "name": "com.ibm.db2.jcc.resources.T4Resources" },
+    { "name": "com.ibm.db2.jcc.t2zos.af" },
+    { "name": "com.ibm.db2.jcc.uw.ab" },
+    { "name": "sqlj.runtime.error.ProfileErrorsText" },
+    { "name": "sqlj.runtime.error.ProfileRefErrorsText" },
+    { "name": "sqlj.runtime.error.RuntimeErrorsText" },
+    { "name": "sqlj.runtime.error.RuntimeRefErrorsText" }
+  ]
+}

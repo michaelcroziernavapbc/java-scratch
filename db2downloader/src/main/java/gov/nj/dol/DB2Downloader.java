@@ -1,13 +1,9 @@
 package gov.nj.dol;
 
-import com.google.gson.Gson;
-
-import java.io.FileReader;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 
@@ -47,7 +43,15 @@ SELECT * FROM OTDUIMP.UIMT_SG19_EMP_289D WHERE SG19_DTE_CLAIM_UIB >= (current da
 
 public class DB2Downloader {
 
-    private final Config config;
+    private final String url;
+    private final String username;
+    private final String password;
+    private final int batchSize;
+    private final int monthsBack;
+    private final LocalDate endDate; // may be null
+    private final List<String> segments; // empty means all of them
+    private final LocalDate snapshotDate;
+    private final String s3Prefix;
     private final List<SegmentInfo> segmentsAndQueries = List.of(
             new SegmentInfo("SG01", "UIMT_SG01_CLAIMANT", DateFilter.DTE_CLAIM_UIB),
             new SegmentInfo("SG02", "UIMT_SG02_PAYMENT", DateFilter.DTE_CLAIM_UIB),
@@ -68,17 +72,14 @@ public class DB2Downloader {
     );
 
     private final LocalDate today = LocalDate.now();
-    private final String dateToday = today.toString();
 
-    public static void main(String[] args) throws Exception {
-        final var config = loadConfig(args[0]);
-        var db2Downloader = new DB2Downloader(config);
-
-        db2Downloader.downloadAllSegments();
+    public void downloadAllSegments() throws SQLException, IOException {
+        try (final var connection = DB2Connection.open(url, username, password)) {
+            downloadSegments(connection);
+        }
     }
 
-    private void downloadAllSegments() throws SQLException, IOException {
-        final var connection = getDB2Connection(config.url(), config.username(), config.password());
+    private void downloadSegments(Connection connection) throws SQLException, IOException {
         for (var segmentInfo : selectedSegments()) {
             long startTime = System.nanoTime();
 
@@ -95,21 +96,21 @@ public class DB2Downloader {
         }
     }
 
-    // No "segments" in the config means all of them.
+    // No segments given means all of them.
     private List<SegmentInfo> selectedSegments() {
-        if (config.segments() == null || config.segments().isEmpty()) {
+        if (segments.isEmpty()) {
             return segmentsAndQueries;
         }
         final var known = segmentsAndQueries.stream().map(SegmentInfo::segmentName).toList();
-        final var unknown = config.segments().stream().filter(s -> !known.contains(s)).toList();
+        final var unknown = segments.stream().filter(s -> !known.contains(s)).toList();
         if (!unknown.isEmpty()) {
             throw new IllegalArgumentException("Unknown segments " + unknown + "; expected some of " + known);
         }
-        return segmentsAndQueries.stream().filter(s -> config.segments().contains(s.segmentName())).toList();
+        return segmentsAndQueries.stream().filter(s -> segments.contains(s.segmentName())).toList();
     }
 
     private String formatOutputPathForSegment(SegmentInfo segmentInfo) {
-        return "output/%s/%s-%s.parquet".formatted(dateToday, segmentInfo.segmentName, dateToday);
+        return "output/%s/%s-%s.parquet".formatted(snapshotDate, segmentInfo.segmentName, snapshotDate);
     }
 
     private String formatQueryForSegment(SegmentInfo segmentInfo) {
@@ -123,18 +124,25 @@ public class DB2Downloader {
     // Without an endDate the window runs from today - monthsBack with no upper bound;
     // with one it runs from endDate - monthsBack through endDate, inclusive.
     private String dateRangeCondition(String column) {
-        if (config.endDate() == null) {
-            return "%s >= '%s'".formatted(column, today.minusMonths(config.monthsBack()));
+        if (endDate == null) {
+            return "%s >= '%s'".formatted(column, today.minusMonths(monthsBack));
         }
-        final var endDate = LocalDate.parse(config.endDate());
-        final var sinceDate = endDate.minusMonths(config.monthsBack());
+        final var sinceDate = endDate.minusMonths(monthsBack);
         return "%s >= '%s' AND %s <= '%s'".formatted(column, sinceDate, column, endDate);
     }
 
 
-    public DB2Downloader(Config config) {
-        this.config = config;
-        System.out.println(config);
+    public DB2Downloader(String db2Uri, String db2Username, String db2Password, int batchSize, int monthsBack,
+                         LocalDate endDate, List<String> segments, LocalDate snapshotDate, String s3Prefix) {
+        this.url = db2Uri;
+        this.username = db2Username;
+        this.password = db2Password;
+        this.batchSize = batchSize;
+        this.monthsBack = monthsBack;
+        this.endDate = endDate;
+        this.segments = segments;
+        this.snapshotDate = snapshotDate;
+        this.s3Prefix = s3Prefix;
     }
 
     public void downloadQueryResults(Connection connection, String query, String outputPath) throws SQLException, IOException {
@@ -171,22 +179,13 @@ public class DB2Downloader {
                 .withDataModel(GenericData.get())
                 .withCodecFactory(new PureJavaCodecFactory())
                 .withCompressionCodec(CompressionCodecName.SNAPPY)
-                .withRowGroupRowCountLimit(config.batchSize())
+                .withRowGroupRowCountLimit(batchSize)
                 .build();
-    }
-
-    public Connection getDB2Connection(String url, String username, String password) throws SQLException {
-        try {
-            Class.forName("com.ibm.db2.jcc.DB2Driver");
-        } catch (ClassNotFoundException e) {
-            throw new SQLException("DB2 JDBC Driver not found", e);
-        }
-        return DriverManager.getConnection(url, username, password);
     }
 
     public ResultSet executeQuery(Connection connection, String query) throws SQLException {
         final var statement = connection.prepareStatement(query);
-        statement.setFetchSize(config.batchSize());
+        statement.setFetchSize(batchSize);
         return statement.executeQuery();
     }
 
@@ -210,17 +209,6 @@ public class DB2Downloader {
             case java.sql.Types.BOOLEAN -> Schema.create(Schema.Type.BOOLEAN);
             default -> Schema.create(Schema.Type.STRING);
         };
-    }
-
-    private static Config loadConfig(String configFilePath) throws IOException {
-        try (final var reader = new FileReader(configFilePath)) {
-            final var gson = new Gson();
-            return gson.fromJson(reader, Config.class);
-        }
-    }
-
-    // endDate is optional, ISO format (yyyy-MM-dd).
-    public record Config(String url, String username, String password, int batchSize, int monthsBack, String endDate, List<String> segments) {
     }
 
     // Which claim-date column limits the download.

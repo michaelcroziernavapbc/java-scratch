@@ -25,7 +25,6 @@ dependencies {
     // jdbc_drivers is normally a symlink to a checkout outside this repo. Overridable with
     // -PjdbcDriversDir=... so a container build can bind-mount the jars at a real path.
     implementation fileTree(dir: findProperty('jdbcDriversDir') ?: 'jdbc_drivers/', include: ['*.jar'])
-    implementation 'com.google.code.gson:gson:2.14.0'
     // parquet-avro pulls in parquet-common/-column/-hadoop. Hadoop itself is 'provided'
     // in parquet-hadoop's POM, and we never touch the code paths that need it: we write
     // through LocalOutputFile and configure with PlainParquetConfiguration.
@@ -36,6 +35,16 @@ dependencies {
         exclude group: 'com.github.luben', module: 'zstd-jni'
     }
     implementation 'org.apache.avro:avro:1.12.2'
+
+    // Secrets Manager for --db2-secrets-manager-key. The JDK-based url-connection client replaces the
+    // default Apache and Netty clients: fewer jars, and nothing extra for native-image to reflect over.
+    implementation platform('software.amazon.awssdk:bom:2.59.1')
+    implementation('software.amazon.awssdk:secretsmanager') {
+        exclude group: 'software.amazon.awssdk', module: 'apache-client'
+        exclude group: 'software.amazon.awssdk', module: 'apache5-client'
+        exclude group: 'software.amazon.awssdk', module: 'netty-nio-client'
+    }
+    implementation 'software.amazon.awssdk:url-connection-client'
 
     // Not shipped. javac needs org.apache.hadoop.fs.Path on the compile classpath only to
     // resolve the overloaded AvroParquetWriter.builder(); the overload we call takes an
@@ -69,7 +78,7 @@ java {
 
 application {
     // Define the main class for the application.
-    mainClass = 'gov.nj.dol.DB2Downloader'
+    mainClass = 'gov.nj.dol.CLI'
 }
 
 // Hadoop-free tests. These are the ones nativeTest compiles into an image, so they are what
@@ -180,7 +189,7 @@ graalvmNative {
         }
 
         main {
-            mainClass = 'gov.nj.dol.DB2Downloader'
+            mainClass = 'gov.nj.dol.CLI'
 
             // Name the binary after its target so arm64 and amd64 artifacts coexist. This also
             // keeps Gradle honest: with a single fixed name, building one architecture and then the
