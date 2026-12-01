@@ -44,7 +44,7 @@ SELECT * FROM OTDUIMP.UIMT_SG19_EMP_289D WHERE SG19_DTE_CLAIM_UIB >= (current da
 public class DB2Downloader {
 
     private final String url;
-    private final String username;
+    private final String dbUsername;
     private final String password;
     private final int batchSize;
     private final int monthsBack;
@@ -71,10 +71,24 @@ public class DB2Downloader {
             new SegmentInfo("SG14", "UIMT_SG14_COD", DateFilter.DATE_CLAIM)
     );
 
+
+    public DB2Downloader(String db2Uri, String db2Username, String db2Password, int batchSize, int monthsBack,
+                         LocalDate endDate, List<String> segments, LocalDate snapshotDate, String s3Prefix) {
+        this.url = db2Uri;
+        this.dbUsername = db2Username;
+        this.password = db2Password;
+        this.batchSize = batchSize;
+        this.monthsBack = monthsBack;
+        this.endDate = endDate;
+        this.segments = segments;
+        this.snapshotDate = snapshotDate;
+        this.s3Prefix = s3Prefix;
+    }
+
     private final LocalDate today = LocalDate.now();
 
     public void downloadAllSegments() throws SQLException, IOException {
-        try (final var connection = DB2Connection.open(url, username, password)) {
+        try (final var connection = DB2Connection.open(url, dbUsername, password)) {
             downloadSegments(connection);
         }
     }
@@ -115,8 +129,10 @@ public class DB2Downloader {
 
     private String formatQueryForSegment(SegmentInfo segmentInfo) {
         return switch (segmentInfo.dateFilter) {
-            case DTE_CLAIM_UIB -> "SELECT * FROM OTDUIMP.%s WHERE %s WITH UR".formatted(segmentInfo.tableName, dateRangeCondition(segmentInfo.segmentName + "_DTE_CLAIM_UIB"));
-            case DATE_CLAIM -> "SELECT * FROM OTDUIMP.%s WHERE %s WITH UR".formatted(segmentInfo.tableName, dateRangeCondition(segmentInfo.segmentName + "_DATE_CLAIM"));
+            case DTE_CLAIM_UIB ->
+                    "SELECT * FROM OTDUIMP.%s WHERE %s WITH UR".formatted(segmentInfo.tableName, dateRangeCondition(segmentInfo.segmentName + "_DTE_CLAIM_UIB"));
+            case DATE_CLAIM ->
+                    "SELECT * FROM OTDUIMP.%s WHERE %s WITH UR".formatted(segmentInfo.tableName, dateRangeCondition(segmentInfo.segmentName + "_DATE_CLAIM"));
         };
     }
 
@@ -129,20 +145,6 @@ public class DB2Downloader {
         }
         final var sinceDate = endDate.minusMonths(monthsBack);
         return "%s >= '%s' AND %s <= '%s'".formatted(column, sinceDate, column, endDate);
-    }
-
-
-    public DB2Downloader(String db2Uri, String db2Username, String db2Password, int batchSize, int monthsBack,
-                         LocalDate endDate, List<String> segments, LocalDate snapshotDate, String s3Prefix) {
-        this.url = db2Uri;
-        this.username = db2Username;
-        this.password = db2Password;
-        this.batchSize = batchSize;
-        this.monthsBack = monthsBack;
-        this.endDate = endDate;
-        this.segments = segments;
-        this.snapshotDate = snapshotDate;
-        this.s3Prefix = s3Prefix;
     }
 
     public void downloadQueryResults(Connection connection, String query, String outputPath) throws SQLException, IOException {
@@ -191,28 +193,38 @@ public class DB2Downloader {
 
     private Schema createAvroSchema(ResultSetMetaData metaData) throws SQLException {
         final List<Schema.Field> fields = new ArrayList<>();
-        for (int i = 1; i <= metaData.getColumnCount(); i++) {
-            String columnName = metaData.getColumnName(i);
-            Schema fieldSchema = getAvroType(metaData.getColumnType(i));
+        for (int ii = 1; ii <= metaData.getColumnCount(); ii++) {
+            String columnName = metaData.getColumnName(ii);
+            Schema fieldSchema = getAvroType(metaData.getColumnType(ii), metaData.getPrecision(ii), metaData.getScale(ii));
             fields.add(new Schema.Field(columnName, Schema.createUnion(Schema.create(Schema.Type.NULL), fieldSchema), null, Schema.Field.NULL_DEFAULT_VALUE));
         }
         return Schema.createRecord("QueryResult", null, null, false, fields);
     }
 
-    private Schema getAvroType(int sqlType) {
+    // precision = total digits, scale = digits after the decimal point. A DECIMAL(p,0) is a whole number:
+    // up to 9 digits always fits an int, up to 18 a long. Wider ones stay double, as before.
+    static Schema getAvroType(int sqlType, int precision, int scale) {
         return switch (sqlType) {
             case java.sql.Types.INTEGER, java.sql.Types.SMALLINT -> Schema.create(Schema.Type.INT);
             case java.sql.Types.BIGINT -> Schema.create(Schema.Type.LONG);
             case java.sql.Types.FLOAT, java.sql.Types.REAL -> Schema.create(Schema.Type.FLOAT);
-            case java.sql.Types.DOUBLE, java.sql.Types.NUMERIC, java.sql.Types.DECIMAL ->
-                    Schema.create(Schema.Type.DOUBLE);
+            case java.sql.Types.NUMERIC, java.sql.Types.DECIMAL -> {
+                if (scale == 0 && precision <= 9) {
+                    yield Schema.create(Schema.Type.INT);
+                }
+                if (scale == 0 && precision <= 18) {
+                    yield Schema.create(Schema.Type.LONG);
+                }
+                yield Schema.create(Schema.Type.DOUBLE);
+            }
+            case java.sql.Types.DOUBLE -> Schema.create(Schema.Type.DOUBLE);
             case java.sql.Types.BOOLEAN -> Schema.create(Schema.Type.BOOLEAN);
             default -> Schema.create(Schema.Type.STRING);
         };
     }
 
     // Which claim-date column limits the download.
-    public enum DateFilter { DTE_CLAIM_UIB, DATE_CLAIM }
+    public enum DateFilter {DTE_CLAIM_UIB, DATE_CLAIM}
 
     public record SegmentInfo(String segmentName, String tableName, DateFilter dateFilter) {
     }

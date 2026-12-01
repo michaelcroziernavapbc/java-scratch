@@ -7,28 +7,37 @@ parquet file, with configurable row group chunkery.
 
 Setup:
 - create or link to a directory with the DB2 JDBC driver, at db2downloader/jdbc_drivers
-- create a JSON file with the job details, example below
-- Run! gradle db2downloader:run --args="/path/to/your.json"
+- `gradle db2downloader:installDist`
+- put the DB2 password in an environment variable and run one of the wrapper scripts:
 
-example.json:
-```json
-{
-  "url": "jdbc:db2://hostname:446/databasename:useJDBC4ColumnNameAndLabelSemantics=NO;",
-  "username": "MICAHEL CORZIER",
-  "password": "SUPERSECRET",
-  "batchSize": 50000,
-  "monthsBack": 60,
-  "segments": ["SG01", "SG02"]
-}
+```
+export DB2_PASSWORD=...
+db2downloader/check_db2 --db2-uri "jdbc:db2://hostname:446/databasename:useJDBC4ColumnNameAndLabelSemantics=NO;" \
+  --db2-username USER --db2-password-env DB2_PASSWORD \
+  --s3-bucket-prefix s3://bucket/prefix/ --last-snapshot-date 2026-11-29
+db2downloader/download  --db2-uri "jdbc:db2://..." --db2-username USER --db2-password-env DB2_PASSWORD \
+  --months-back 6 --snapshot-date 2026-12-01 --s3-bucket-prefix s3://bucket/prefix/ --segments SG01,SG02
 ```
 
-- `batchSize` is both the JDBC fetch size and the parquet row group size, in rows.
-- `monthsBack` limits each table to claims dated on or after that many months before today. SG05
-  (`UIMT_SG05_EXTENSION`) ignores it and is downloaded in full every run.
-- `segments` picks which tables to download; leave it out (or empty) for all of them. Known segments:
-  SG01, SG02, SG03, SG04, SG05, SG07, SG08, SG09, SG10, SG11, SG14, SG15, SG16, SG17, SG18, SG19.
+The password comes from exactly one of:
 
-Each segment is written to `output/<segment>-<today's date>.parquet`, relative to the working directory.
+- `--db2-password-env VAR`: the value of environment variable `VAR`.
+- `--db2-secrets-manager-key ID`: the whole string value of that AWS Secrets Manager secret (name or ARN).
+  Region and credentials come from the default AWS chain (`AWS_REGION`, instance role, `~/.aws`, ...).
+
+`check_db2` connects and runs a trivial query. `download` options:
+
+- `--months-back N` (required) limits each table to claims dated on or after N months before today
+  (or before `--end-date`).
+- `--end-date YYYY-MM-DD` (optional) caps the window at that date, inclusive.
+- `--segments` picks which tables to download, comma-separated; leave it out for all of them. Known
+  segments: SG01, SG02, SG03, SG04, SG05, SG07, SG08, SG09, SG10, SG11, SG14, SG15, SG16, SG17, SG18, SG19.
+- `--snapshot-date YYYY-MM-DD` (required) names the output directory and files.
+- `--s3-bucket-prefix PREFIX` (required) is passed through to the downloader; nothing writes to S3 yet.
+- `--batch-size N` (default 100000) is both the JDBC fetch size and the parquet row group size, in rows.
+
+Each segment is written as a parquet file named `<segment>-<snapshot date>` under `output/<snapshot date>/`,
+relative to the working directory.
 
 #### Native binaries for Linux (x86-64 and ARM64)
 
@@ -77,7 +86,7 @@ Reflection config for the closed-source DB2 JCC driver lives in
 anything it misses, run the tracing agent against a real job:
 
 ```
-./gradlew -Pagent db2downloader:run --args="/path/to/your.json"
+./gradlew -Pagent db2downloader:run --args="download --db2-uri jdbc:db2://... --db2-username USER --db2-password-env DB2_PASSWORD --months-back 1 --segments SG01"
 ./gradlew db2downloader:metadataCopy --task run --dir src/main/resources/META-INF/native-image
 ```
 

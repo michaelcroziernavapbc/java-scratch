@@ -18,6 +18,8 @@ time ./download \
   --db2-username "$(jq -r .username "$JOB")" \
   --db2-password-env DB2_PASSWORD \
   --months-back "$(jq -r .monthsBack "$JOB")" \
+  --snapshot-date "$TODAY" \
+  --s3-bucket-prefix "${S3_BUCKET_PREFIX:?set S3_BUCKET_PREFIX}" \
   --batch-size "$(jq -r .batchSize "$JOB")" \
   --segments "$(jq -r '.segments | join(",")' "$JOB")"
 
